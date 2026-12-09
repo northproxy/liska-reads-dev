@@ -1,0 +1,12 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { BOOK_ID, STORAGE_KEY, parseProgress, clampPosition, formatTime, readProgress, writeProgress } from '../.test-build/progress.js';
+const ids = ['chapter-01','chapter-02'];
+const valid = {version:1,bookId:BOOK_ID,chapterId:ids[1],positionSeconds:42.5,speed:1.25,completed:false,updatedAt:123};
+test('valid progress round trip', () => assert.deepEqual(parseProgress(JSON.stringify(valid),ids),valid));
+test('missing or malformed progress', () => { for(const raw of [null,'','{','null','[]']) assert.equal(parseProgress(raw,ids),null); });
+test('reject invalid progress fields', () => { for(const patch of [{version:2},{bookId:'other'},{chapterId:'unknown'},{positionSeconds:-1},{positionSeconds:'12'},{speed:9},{completed:'false'},{completed:true,chapterId:ids[0]},{updatedAt:-1}]) assert.equal(parseProgress(JSON.stringify({...valid,...patch}),ids),null); });
+test('clamp positions', () => {assert.equal(clampPosition(-4,100),0);assert.equal(clampPosition(104,100),100);assert.equal(clampPosition(42,100),42);assert.equal(clampPosition(42,NaN),0);assert.equal(clampPosition(Infinity,100),0);});
+test('format playback times', () => {assert.equal(formatTime(65.9),'1:05');assert.equal(formatTime(3665),'1:01:05');assert.equal(formatTime(NaN),'0:00');});
+test('storage adapter', () => {const map=new Map();const storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)};writeProgress(storage,valid);assert.ok(map.has(STORAGE_KEY));assert.deepEqual(readProgress(storage,ids),valid);});
+test('storage errors propagate to the UI boundary', () => {const broken={getItem(){throw Error('denied')},setItem(){throw Error('quota')}};assert.throws(()=>readProgress(broken,ids));assert.throws(()=>writeProgress(broken,valid));});

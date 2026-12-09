@@ -1,0 +1,19 @@
+node_modules/
+dist/
+.test-build/
+
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store
+__pycache__/
+
+# Only the two generated samples are tracked.
+*.mp3
+!app/public/audio/chapter-01.mp3
+!app/public/audio/chapter-02.mp3
+
+# Private audiobook library
+/library/

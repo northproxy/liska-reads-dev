@@ -10,7 +10,7 @@
 
 ## Project Repository
 
-- The primary GitHub repository for Zeitwerk development is:
+- The primary GitHub repository for liska-reads development is:
   https://github.com/northproxy/liska-reads-dev
 - The AI MUST use this repository as the primary reference for the current project code, structure, and version-controlled documentation.
 - Before starting an implementation task, the AI MUST inspect the relevant repository files and verify the target branch.
@@ -48,4 +48,4 @@
 
 ## Завершение этапа
 
-Сообщать изменённые файлы, команды и проверки, наблюдаемые результаты, ограничения, следующий шаг и предлагаемое сообщение коммита. При необходимости обновлять ROADMAP.md и результаты тестирования. Останавливаться на существенных точках принятия решений.
+Сообщать изменённые файлы, команды и проверки, наблюдаемые результаты, ограничения, следующий шаг и предлагаемое сообщение коммита. При необходимости обновлять `docs/ROADMAP.md` и результаты тестирования. Останавливаться на существенных точках принятия решений.
