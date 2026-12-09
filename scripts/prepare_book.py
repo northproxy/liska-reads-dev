@@ -93,12 +93,12 @@ def read_track(path, source, book_id):
 def prepare(source, output, book_id, expected=None, title=None, author=None, narrator=None, order='auto', root=ROOT):
     source = Path(source).resolve(strict=True)
     output = Path(output).resolve()
-    library = (root / 'library').absolute()
+    library = Path(root).resolve() / 'library'
     if not source.is_dir():
         raise ValueError('Source must be a directory')
     if not re.fullmatch(r'[a-z0-9]+(?:[-_][a-z0-9]+)*', book_id):
         raise ValueError('Invalid book ID')
-    if library.exists() and is_link(library):
+    if (library.exists() or library.is_symlink()) and is_link(library):
         raise ValueError('Library directory must not be a link')
     if not output.is_relative_to(library) or output == library:
         raise ValueError('Output must be inside repository library/ (not a symlink outside it)')

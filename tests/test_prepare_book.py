@@ -14,7 +14,7 @@ class PreparationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.source = self.root / 'Книга'
         self.source.mkdir()
         self.output = self.root / 'library' / 'book'
@@ -85,6 +85,12 @@ class PreparationTests(unittest.TestCase):
 
     def test_output_outside_library(self):
         with self.assertRaises(ValueError): prepare(self.source,self.root/'app'/'public'/'book','book',root=self.root)
+
+    def test_noncanonical_root(self):
+        self.audio('1.mp3')
+        alias = self.source / '..'
+        report = prepare(self.source, self.output, 'book', root=alias)
+        self.assertEqual(report['status'], 'success')
 
     def test_nested_disc_and_override(self):
         (self.source/'disc').mkdir(); self.audio('disc/1.mp3',2); self.audio('2.mp3',1,count=60)
