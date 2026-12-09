@@ -9,6 +9,7 @@ dist/
 *.log
 .DS_Store
 __pycache__/
+.venv/
 
 # Only the two generated samples are tracked.
 *.mp3
