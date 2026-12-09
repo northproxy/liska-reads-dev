@@ -1,5 +1,7 @@
 # Инструкции по разработке
 
+https://github.com/northproxy/liska-reads-dev
+
 ## Правила работы
 
 - Работать этапами среднего объёма: каждый этап объединяет несколько логически связанных задач и заканчивается проверяемым результатом. Перед выполнением описывать цель, границы этапа и критерии завершения.
@@ -7,6 +9,15 @@
 - Git-коммиты делает владелец проекта; ассистент предлагает сообщения коммитов. Не выполнять push, deployment, создание платных ресурсов или изменение внешних аккаунтов без разрешения.
 - Сначала документация. Phase 0 не содержит кода приложения.
 - Предпочитать простые решения, явные зависимости и воспроизводимые команды. Локальные инструкции ориентировать на Windows/PowerShell, если не выбрана другая среда.
+
+## Project Repository
+
+- The primary GitHub repository for Zeitwerk development is:
+  https://github.com/northproxy/liska-reads-dev
+- The AI MUST use this repository as the primary reference for the current project code, structure, and version-controlled documentation.
+- Before starting an implementation task, the AI MUST inspect the relevant repository files and verify the target branch.
+- The AI MUST NOT assume that information from previous conversations reflects the current repository state.
+- If repository access is unavailable, the AI MUST explicitly report this limitation.
 
 ## Организация этапов разработки
 
