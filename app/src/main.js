@@ -1,6 +1,9 @@
 import { BOOK_ID, clampPosition, formatTime, readProgress, writeProgress } from './progress.js';
 
-const chapters = [
+const streaming = BOOK_ID === 'sapiens';
+const chapters = streaming ? [
+  { id: '04_15', title: 'Large MP3 test chapter', url: './audio/chapter.mp3' },
+] : [
   { id: 'chapter-01', title: 'Chapter 1 — A quiet morning', url: './audio/chapter-01.mp3' },
   { id: 'chapter-02', title: 'Chapter 2 — The evening walk', url: './audio/chapter-02.mp3' },
 ];
@@ -8,6 +11,12 @@ function element(id) {
   const node = document.getElementById(id);
   if (!node) throw new Error(`Missing element: ${id}`);
   return node;
+}
+if (streaming) {
+  element('book-title').textContent = 'Sapiens — streaming test';
+  document.querySelector('.book .eyebrow').textContent = 'PRIVATE LOCAL TEST';
+  document.querySelector('.book .muted').textContent = 'MTProto · One chapter';
+  document.querySelector('footer').textContent = 'Local owner-only experiment. Not a private-access release.';
 }
 const audio = element('audio');
 const seek = element('seek');

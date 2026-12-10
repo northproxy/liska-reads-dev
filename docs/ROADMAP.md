@@ -16,7 +16,7 @@
 |---|---|---|
 | 1.1 — Local Prototype | Локальный плеер, браузерная приёмка L01–L10, регистрация бота владельцем | Код готов; бот зарегистрирован; основные браузерные функции PASS, полная L01–L10 ожидается |
 | 1.2 — Book Preparation | Импорт MP3 без изменения оригиналов, каталог, M3U8, обложка, SHA-256, отчёт, тесты; проверка 23 дорожек владельцем | Завершён; B06 PASS для локальной архитектуры |
-| 1.3 — Telegram Media Integration | Три блока: Telegram Connection, Telegram Playback, Private Access & Acceptance | 1.3.1 завершён; 1.3.2: малые MP3 — функциональная приёмка PASS в Windows; большие MP3 — следующий эксперимент |
+| 1.3 — Telegram Media Integration | Три блока: Telegram Connection, Telegram Playback, Private Access & Acceptance | 1.3.1 завершён; 1.3.2: малые MP3 — функциональная приёмка PASS в Windows; большие MP3 — MTProto Probe PASS, потоковый режим ожидает приёмки |
 | 1.4 — Deployment & Mini App | HTTPS, Mini App, CloudStorage, серверная авторизация | Запланирован |
 | 1.5 — Validation | Проверки iPhone, фона, синхронизации, восстановления и безопасности | Запланирован |
 

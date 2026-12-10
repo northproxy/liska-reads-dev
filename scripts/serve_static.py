@@ -4,12 +4,16 @@ Lifecycle: DEVELOPMENT.
 Description: Run from the project with Python 3.11+; listen only on loopback
     and serve explicit application assets and synthetic MP3 byte ranges.
     Telegram mode preloads two registered test tracks and verifies their bytes.
+    MTProto mode serves one owner-selected large chapter in bounded blocks.
 Side Effects: Opens a local HTTP socket on port 5173 until stopped. Telegram
     mode reads the private demo catalog and downloads test audio into memory.
+    MTProto mode uses an in-memory bot session and an eight MiB block cache.
     No files are written, no channel changes are made, and no updates are consumed.
 """
 
 import argparse
+from collections import OrderedDict
+from contextlib import nullcontext
 import getpass
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,16 +23,26 @@ import os
 from pathlib import Path
 import re
 import stat
+import threading
 import warnings
 
 if __package__:
     from .register_telegram import KEYS, LIMIT, Telegram
+    from .probe_mtproto import CHUNK, StreamingSource
 else:
     from register_telegram import KEYS, LIMIT, Telegram
+    from probe_mtproto import CHUNK, StreamingSource
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = '127.0.0.1'
 PORT = 5173
+STREAM_URL = '/mtproto/audio/chapter.mp3'
+STREAM_ASSETS = {
+    '/mtproto/': '/',
+    '/mtproto/style.css': '/style.css',
+    '/mtproto/src/main.js': '/src/main.js',
+    '/mtproto/src/progress.js': '/src/progress.js',
+}
 
 # Do not serve directories, arbitrary paths, private catalog files, or dist/.
 ROUTES = {
@@ -154,8 +168,104 @@ class StaticHandler(BaseHTTPRequestHandler):
 
     do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = method_not_allowed
 
+    def stream_request_allowed(self):
+        # Prevent browser cross-origin access and DNS rebinding in this local-only mode.
+        expected = f'{HOST}:{self.server.server_port}'
+        return (self.headers.get_all('Host') == [expected]
+                and self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin')
+                and self.headers.get('Origin') in (None, f'http://{expected}'))
+
+    def serve_stream(self, head_only):
+        source = self.server.stream_source
+        size = source.size
+        start, end, status = 0, size - 1, 200
+        ranges = [] if head_only else self.headers.get_all('Range', [])
+        if ranges:
+            try:
+                if len(ranges) != 1:
+                    raise ValueError('Multiple Range headers')
+                start, end = byte_range(ranges[0], size)
+                status = 206
+            except ValueError:
+                self.send_response(416)
+                self.send_header('Accept-Ranges', 'bytes')
+                self.send_header('Content-Range', f'bytes */{size}')
+                self.send_header('Content-Length', '0')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return
+        try:
+            if not head_only:
+                self.connection.settimeout(20)
+                offset = start // CHUNK * CHUNK
+                try:
+                    block = self.stream_block(source, offset)
+                except Exception as exc:
+                    print(f"MTProto first block failed: {type(exc).__name__}", flush=True)
+                    self.send_error(502)
+                    return
+            self.send_response(status)
+            self.send_header('Content-Type', 'audio/mpeg')
+            self.send_header('Content-Length', str(end - start + 1))
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('X-Liska-Media-Source', 'mtproto')
+            if status == 206:
+                self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+            self.end_headers()
+            if head_only:
+                return
+            position = start
+            while position <= end:
+                left = position - offset
+                right = min(len(block), end - offset + 1)
+                self.wfile.write(memoryview(block)[left:right])
+                position = offset + right
+                if position <= end:
+                    offset += CHUNK
+                    # Drop the previous block before requesting the next one.
+                    del block
+                    block = self.stream_block(source, offset)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+        except Exception as exc:
+            print(f"MTProto response interrupted: {type(exc).__name__}", flush=True)
+            # After headers, an upstream failure or cancelled seek truncates the
+            # response. Never substitute local audio or fabricate remaining bytes.
+            self.close_connection = True
+
+    def stream_block(self, source, offset):
+        # Serialize only a block fetch, not the whole HTTP response.
+        # A browser can open a new range while an old socket is still active.
+        with self.server.stream_lock:
+            cache = self.server.stream_cache
+            if offset in cache:
+                cache.move_to_end(offset)
+                return cache[offset]
+            block = source.read_block(offset)
+            if not isinstance(block, bytes) or len(block) != min(CHUNK, source.size - offset):
+                raise RuntimeError('Invalid upstream block')
+            cache[offset] = block
+            if len(cache) > 16:
+                cache.popitem(last=False)
+            return block
+
     def serve_asset(self, head_only):
         url = self.path.partition('?')[0]
+        if url.startswith('/mtproto/'):
+            if self.server.stream_source is None:
+                self.send_error(404)
+                return
+            if not self.stream_request_allowed():
+                self.send_error(403)
+                return
+            if url == STREAM_URL:
+                self.serve_stream(head_only)
+                return
+            url = STREAM_ASSETS.get(url, '')
         route = ROUTES.get(url)
         if route is None:
             self.send_error(404)
@@ -225,18 +335,23 @@ class StaticHandler(BaseHTTPRequestHandler):
                 return
 
 
-def create_server(project_root=ROOT, port=PORT, *, telegram_api=None):
+def create_server(project_root=ROOT, port=PORT, *, telegram_api=None, stream_source=None):
+    if telegram_api is not None and stream_source is not None:
+        raise ValueError('Select one Telegram transport')
     root = Path(project_root).resolve(strict=True)
     audio = None if telegram_api is None else load_telegram_audio(root, telegram_api)
     server = ThreadingHTTPServer((HOST, port), StaticHandler)
     server.project_root = root
     server.telegram_audio = audio
+    server.stream_source = stream_source
+    server.stream_lock = threading.Lock()
+    server.stream_cache = OrderedDict()
     return server
 
 
 def main():
     parser = argparse.ArgumentParser(description='Serve the local audiobook prototype.')
-    parser.add_argument('--mode', choices=('local', 'telegram'), default='local')
+    parser.add_argument('--mode', choices=('local', 'telegram', 'mtproto'), default='local')
     args = parser.parse_args()
     try:
         api = None
@@ -245,10 +360,15 @@ def main():
                 warnings.simplefilter('error', getpass.GetPassWarning)
                 api = Telegram(getpass.getpass('Bot token: '))
             print('Downloading registered Telegram test tracks...', flush=True)
-        with create_server(telegram_api=api) as server:
+        source_context = (StreamingSource.from_catalog(ROOT) if args.mode == 'mtproto'
+                          else nullcontext())
+        with source_context as source, create_server(telegram_api=api, stream_source=source) as server:
             if args.mode == 'telegram':
                 print('Telegram playback: 2/2 tracks verified (SHA-256).', flush=True)
-            print(f'{args.mode.capitalize()} prototype: http://{HOST}:{PORT}/', flush=True)
+            suffix = 'mtproto/' if args.mode == 'mtproto' else ''
+            if args.mode == 'mtproto':
+                print('MTProto message and size verified; no full download at startup.', flush=True)
+            print(f'{args.mode.capitalize()} prototype: http://{HOST}:{PORT}/{suffix}', flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
@@ -256,8 +376,10 @@ def main():
     except KeyboardInterrupt:
         print('\nStartup cancelled.')
         return 130
-    except (OSError, ValueError, RuntimeError, EOFError, getpass.GetPassWarning):
-        if args.mode == 'telegram':
+    except Exception as exc:
+        if args.mode == 'mtproto':
+            print(f'MTProto startup failed: {type(exc).__name__}. Check credentials, catalog, message and connectivity.')
+        elif args.mode == 'telegram':
             print('Telegram playback could not start. Check the registered demo catalog, '
                   'bot token, connectivity and local port 5173.')
         else:

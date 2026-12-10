@@ -16,7 +16,8 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from scripts.serve_static import create_server, ROOT, ROUTES, DEMO_AUDIO
+from scripts.serve_static import create_server, ROOT, ROUTES, DEMO_AUDIO, STREAM_URL
+from scripts.probe_mtproto import CHUNK, StreamingSource, parse_link
 from scripts.register_telegram import Telegram
 
 PUBLIC = {
@@ -324,6 +325,194 @@ class TelegramPlaybackTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Invalid Telegram file path'):
             create_server(self.root, port=0, telegram_api=self.api)
         self.api.opener.open.assert_not_called()
+
+class StreamingServerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.data = bytes(range(251)) * (CHUNK // 100 + 1)
+        self.source = Mock(size=len(self.data))
+        self.source.read_block.side_effect = lambda offset: self.data[offset:offset + CHUNK]
+        for path, _ in PUBLIC.values():
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b'LOCAL ONLY')
+        private = self.root / 'library/sapiens/catalog.json'
+        private.parent.mkdir(parents=True)
+        private.write_text('PRIVATE CATALOG')
+        self.server = create_server(self.root, port=0, stream_source=self.source)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop_server)
+
+    def stop_server(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def test_head_and_assets_do_not_download(self):
+        for url in ('/mtproto/', '/mtproto/style.css', '/mtproto/src/main.js', '/mtproto/src/progress.js'):
+            self.assertEqual(request(self.server, url)[0], 200)
+        code, h, body = request(self.server, STREAM_URL, 'HEAD', {'Range': 'bytes=10-20'})
+        self.assertEqual((code, body), (200, b''))
+        self.assertEqual(h['Content-Length'], str(len(self.data)))
+        self.assertEqual(h['X-Liska-Media-Source'], 'mtproto')
+        self.source.read_block.assert_not_called()
+
+    def test_unaligned_range_crosses_block_boundary(self):
+        start, end = CHUNK - 13, CHUNK + 25
+        code, h, body = request(self.server, STREAM_URL, headers={'Range': f'bytes={start}-{end}'})
+        self.assertEqual((code, body), (206, self.data[start:end + 1]))
+        self.assertEqual(h['Content-Length'], str(end - start + 1))
+        self.assertEqual(h['Content-Range'], f'bytes {start}-{end}/{len(self.data)}')
+        self.assertEqual([x.args[0] for x in self.source.read_block.call_args_list], [0, CHUNK])
+
+    def test_middle_and_suffix_ranges_do_not_read_prefix(self):
+        start = CHUNK + 137
+        code, h, body = request(self.server, STREAM_URL, headers={'Range': f'bytes={start}-{start + 99}'})
+        self.assertEqual((code, body), (206, self.data[start:start + 100]))
+        self.source.read_block.assert_called_once_with(CHUNK)
+        self.source.read_block.reset_mock()
+        code, h, body = request(self.server, STREAM_URL, headers={'Range': 'bytes=-51'})
+        self.assertEqual((code, body), (206, self.data[-51:]))
+        self.source.read_block.assert_called_once_with((len(self.data) - 1) // CHUNK * CHUNK)
+
+    def test_full_get(self):
+        code, h, body = request(self.server, STREAM_URL)
+        self.assertEqual((code, body), (200, self.data))
+        self.assertEqual(h['Content-Length'], str(len(self.data)))
+        self.assertEqual(h['Cache-Control'], 'no-store')
+        self.assertEqual(h['Cross-Origin-Resource-Policy'], 'same-origin')
+
+    def test_invalid_ranges_do_not_download(self):
+        for value in ('bytes=99999999-', 'bytes=9-2', 'bytes=0-1,4-5', 'bytes=-0'):
+            code, h, body = request(self.server, STREAM_URL, headers={'Range': value})
+            self.assertEqual((code, body), (416, b''))
+            self.assertEqual(h['Content-Range'], f'bytes */{len(self.data)}')
+        self.source.read_block.assert_not_called()
+
+    def test_private_paths_and_cross_origin(self):
+        for url in ('/library/sapiens/catalog.json', '/mtproto/library/sapiens/catalog.json', '/mtproto/audio/other.mp3'):
+            self.assertEqual(request(self.server, url)[0], 404)
+        for headers in ({'Host': 'example.invalid'}, {'Origin': 'http://example.invalid'},
+                        {'Sec-Fetch-Site': 'cross-site'}, {'Sec-Fetch-Site': 'same-site'}):
+            self.assertEqual(request(self.server, STREAM_URL, headers=headers)[0], 403)
+        self.source.read_block.assert_not_called()
+
+    def test_first_block_failure_no_fallback_or_secret(self):
+        self.source.read_block.side_effect = RuntimeError('private-token')
+        code, _, body = request(self.server, STREAM_URL, headers={'Range': 'bytes=0-99'})
+        self.assertEqual(code, 502)
+        self.assertNotIn(b'private-token', body)
+        self.assertNotIn(b'LOCAL ONLY', body)
+
+    def test_short_upstream_block_rejected(self):
+        self.source.read_block.side_effect = None
+        self.source.read_block.return_value = b'bad'
+        self.assertEqual(request(self.server, STREAM_URL)[0], 502)
+
+    def test_three_overlapping_requests_share_block(self):
+        from concurrent.futures import ThreadPoolExecutor
+        entered = threading.Event()
+        release = threading.Event()
+        def delayed(offset):
+            entered.set()
+            if not release.wait(3):
+                raise RuntimeError('Test synchronization failed')
+            return self.data[offset:offset + CHUNK]
+        self.source.read_block.side_effect = delayed
+        headers = {'Range': 'bytes=0-99'}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(request, self.server, STREAM_URL, headers=headers)
+            try:
+                self.assertTrue(entered.wait(2))
+                others = [pool.submit(request, self.server, STREAM_URL, headers=headers)
+                          for _ in range(2)]
+                # Give the additional requests time to reach the blocked fetch.
+                threading.Event().wait(0.1)
+            finally:
+                release.set()
+            for future in [first, *others]:
+                code, _, body = future.result(timeout=5)
+                self.assertEqual((code, body), (206, self.data[:100]))
+        self.source.read_block.assert_called_once_with(0)
+
+    def test_cache_eviction_and_repeat(self):
+        self.source.size = CHUNK * 18
+        self.source.read_block.side_effect = lambda offset: bytes([offset // CHUNK]) * CHUNK
+        def get(index):
+            start = index * CHUNK
+            code, _, body = request(self.server, STREAM_URL, headers={'Range': f'bytes={start}-{start}'})
+            self.assertEqual((code, body), (206, bytes([index])))
+        for index in range(16):
+            get(index)
+        get(0)
+        self.assertEqual(self.source.read_block.call_count, 16)
+        get(16)
+        self.assertEqual(len(self.server.stream_cache), 16)
+        self.assertNotIn(CHUNK, self.server.stream_cache)
+        get(1)
+        self.assertEqual(self.source.read_block.call_count, 18)
+
+    def test_midstream_failure_truncates(self):
+        from http.client import IncompleteRead
+        self.source.read_block.side_effect = [self.data[:CHUNK], RuntimeError('upstream')]
+        with self.assertRaises(IncompleteRead) as error:
+            request(self.server, STREAM_URL)
+        self.assertEqual(error.exception.partial, self.data[:CHUNK])
+
+    def test_local_mode_has_no_stream_route(self):
+        with create_server(self.root, port=0) as local:
+            thread = threading.Thread(target=local.serve_forever, daemon=True)
+            thread.start()
+            try:
+                self.assertEqual(request(local, STREAM_URL)[0], 404)
+                self.assertEqual(request(local, '/mtproto/')[0], 404)
+            finally:
+                local.shutdown()
+                thread.join(timeout=5)
+
+
+class StreamingSourceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fetch_closes_iterator_and_checks_size(self):
+        from unittest.mock import AsyncMock
+        source = StreamingSource({'sizeBytes': CHUNK + 17, 'sourceFile': 'test.mp3'}, -1001, 1, 1, 'hash', 'token')
+        self.addCleanup(source.loop.close)
+        source.document = object()
+        source.client = Mock()
+        iterator = Mock()
+        iterator.__anext__ = AsyncMock(return_value=b'x' * 17)
+        iterator.close = AsyncMock()
+        source.client.iter_download.return_value = iterator
+        self.assertEqual(await source._fetch(CHUNK), b'x' * 17)
+        source.client.iter_download.assert_called_once_with(source.document, offset=CHUNK,
+                                                            request_size=CHUNK, chunk_size=CHUNK, limit=1)
+        iterator.close.assert_awaited_once()
+        iterator.__anext__.return_value = b'x'
+        with self.assertRaises(RuntimeError):
+            await source._fetch(CHUNK)
+        self.assertEqual(iterator.close.await_count, 2)
+
+    async def test_fetch_closes_iterator_on_error(self):
+        from unittest.mock import AsyncMock
+        source = StreamingSource({'sizeBytes': CHUNK, 'sourceFile': 'test.mp3'}, -1001, 1, 1, 'hash', 'token')
+        self.addCleanup(source.loop.close)
+        source.document = object()
+        source.client = Mock()
+        iterator = Mock()
+        iterator.__anext__ = AsyncMock(side_effect=RuntimeError('upstream'))
+        iterator.close = AsyncMock()
+        source.client.iter_download.return_value = iterator
+        with self.assertRaises(RuntimeError):
+            await source._fetch(0)
+        iterator.close.assert_awaited_once()
+
+    def test_parse_link_single(self):
+        self.assertEqual(parse_link('https://t.me/c/123/45?single'), (-100123, 45))
+        self.assertEqual(parse_link('https://t.me/c/123/45'), (-100123, 45))
+        with self.assertRaises(ValueError):
+            parse_link('https://example.invalid/c/123/45')
 
 
 class RepositoryAssetsTests(unittest.TestCase):

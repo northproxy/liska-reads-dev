@@ -1,4 +1,4 @@
-export const BOOK_ID = 'demo-book';
+export const BOOK_ID = globalThis.location?.pathname === '/mtproto/' ? 'sapiens' : 'demo-book';
 export const STORAGE_KEY = 'liska-reads:progress:v1:' + BOOK_ID;
 export const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 export function clampPosition(position, duration) {
