@@ -44,6 +44,7 @@ STREAM_ASSETS = {
     '/mtproto/style.css': '/style.css',
     '/mtproto/src/main.js': '/src/main.js',
     '/mtproto/src/progress.js': '/src/progress.js',
+    '/mtproto/src/telegram.js': '/src/telegram.js',
 }
 
 # Do not serve directories, arbitrary paths, private catalog files, or dist/.
@@ -53,6 +54,7 @@ ROUTES = {
     '/style.css': ('app/style.css', 'text/css; charset=utf-8'),
     '/src/main.js': ('app/src/main.js', 'text/javascript; charset=utf-8'),
     '/src/progress.js': ('app/src/progress.js', 'text/javascript; charset=utf-8'),
+    '/src/telegram.js': ('app/src/telegram.js', 'text/javascript; charset=utf-8'),
     '/audio/chapter-01.mp3': ('app/public/audio/chapter-01.mp3', 'audio/mpeg'),
     '/audio/chapter-02.mp3': ('app/public/audio/chapter-02.mp3', 'audio/mpeg'),
 }

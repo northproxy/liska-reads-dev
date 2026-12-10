@@ -1,4 +1,8 @@
 import { BOOK_ID, STORAGE_KEY, clampPosition, formatTime, readProgress, writeProgress } from './progress.js';
+import { initTelegram } from './telegram.js';
+
+// Telegram is optional; the local player never waits for the SDK.
+void initTelegram();
 
 const streaming = BOOK_ID === 'sapiens';
 let config = null;

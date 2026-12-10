@@ -26,6 +26,7 @@ PUBLIC = {
     '/style.css': ('app/style.css', 'text/css; charset=utf-8'),
     '/src/main.js': ('app/src/main.js', 'text/javascript; charset=utf-8'),
     '/src/progress.js': ('app/src/progress.js', 'text/javascript; charset=utf-8'),
+    '/src/telegram.js': ('app/src/telegram.js', 'text/javascript; charset=utf-8'),
     '/audio/chapter-01.mp3': ('app/public/audio/chapter-01.mp3', 'audio/mpeg'),
     '/audio/chapter-02.mp3': ('app/public/audio/chapter-02.mp3', 'audio/mpeg'),
 }
@@ -352,7 +353,8 @@ class StreamingServerTests(unittest.TestCase):
         self.thread.join(timeout=5)
 
     def test_head_and_assets_do_not_download(self):
-        for url in ('/mtproto/', '/mtproto/style.css', '/mtproto/src/main.js', '/mtproto/src/progress.js'):
+        for url in ('/mtproto/', '/mtproto/style.css', '/mtproto/src/main.js',
+                    '/mtproto/src/progress.js', '/mtproto/src/telegram.js'):
             self.assertEqual(request(self.server, url)[0], 200)
         code, h, body = request(self.server, STREAM_URL, 'HEAD', {'Range': 'bytes=10-20'})
         self.assertEqual((code, body), (200, b''))

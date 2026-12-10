@@ -1,7 +1,8 @@
 """Purpose: Exercise progress helpers and the local audiobook player in Chromium.
-Phase: 1.1 and 1.3 — browser regression after Node.js removal.
+Phase: 1.1, 1.3 and 1.4.1 — browser and Mini App regression.
 Lifecycle: DEVELOPMENT.
 Description: Run with Python Playwright against the running Python static server.
+    Exercise the Telegram UI adapter with synthetic SDK objects, not a real account.
 Side Effects: Opens an isolated browser context with temporary localStorage.
     Does not modify project files or contact Telegram.
 """
@@ -67,15 +68,104 @@ def check_progress_module(page):
         print(f'PASS: {name}')
 
 
+def check_telegram_ui(browser):
+    with browser.new_context(viewport={'width': 320, 'height': 700}, color_scheme='dark') as context:
+        context.add_init_script("""(() => {
+          const events = {};
+          window.sdkCalls = {ready: 0, expand: 0};
+          window.Telegram = {WebApp: {
+            initData: 'synthetic-ui-fixture', colorScheme: 'light',
+            themeParams: {bg_color: '#fefefe', text_color: '#111111',
+                          button_color: '#004488', button_text_color: '#ffffff'},
+            safeAreaInset: {top: 20, right: 3, bottom: 10, left: 3},
+            contentSafeAreaInset: {top: 12, right: 0, bottom: 4, left: 0},
+            isVersionAtLeast: version => version === '8.0',
+            onEvent: (name, callback) => { events[name] = callback; },
+            ready: () => { window.sdkCalls.ready++; },
+            expand: () => { window.sdkCalls.expand++; }
+          }};
+          window.emitSdkEvent = name => events[name]();
+        })();""")
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.goto(URL)
+        expect(page.locator('html')).to_have_attribute('data-telegram-theme', 'light')
+        expect(page.locator('.tag')).to_have_text('TELEGRAM MINI APP / 0.1')
+        expect(page.locator('body')).to_have_css('background-color', 'rgb(254, 254, 254)')
+        expect(page.locator('#play')).to_have_css('background-color', 'rgb(0, 68, 136)')
+        expect(page.locator('#play')).to_have_css('color', 'rgb(255, 255, 255)')
+        assert page.evaluate('window.sdkCalls') == {'ready': 1, 'expand': 1}
+        expect(page.locator('main')).to_have_css('padding-top', '56px')
+        expect(page.locator('main')).to_have_css('padding-bottom', '54px')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        print('PASS: Mini App init, light theme, mobile layout and initial insets')
+        page.evaluate("""() => {
+          const app = Telegram.WebApp;
+          app.colorScheme = 'dark';
+          app.themeParams = {bg_color: '#101010', text_color: '#eeeeee'};
+          emitSdkEvent('themeChanged');
+          app.safeAreaInset.top = 30;
+          emitSdkEvent('safeAreaChanged');
+          app.contentSafeAreaInset.top = 16;
+          emitSdkEvent('contentSafeAreaChanged');
+        }""")
+        expect(page.locator('html')).to_have_attribute('data-telegram-theme', 'dark')
+        expect(page.locator('body')).to_have_css('background-color', 'rgb(16, 16, 16)')
+        expect(page.locator('#play')).to_have_css('background-color', 'rgb(155, 213, 182)')
+        expect(page.locator('main')).to_have_css('padding-top', '70px')
+        expect(page.locator('#play')).to_be_enabled()
+        assert page.locator('#audio').evaluate('(audio) => audio.paused')
+        assert not errors, errors
+        print('PASS: live theme and inset changes without interrupting player initialization')
+
+    with browser.new_context(color_scheme='dark') as context:
+        context.add_init_script("""(() => {
+          window.sdkEvents = [];
+          window.Telegram = {WebApp: {
+            initData: 'synthetic-ui-fixture', colorScheme: 'light', themeParams: {},
+            isVersionAtLeast: () => false,
+            onEvent: name => window.sdkEvents.push(name), ready() {}, expand() {}
+          }};
+        })();""")
+        page = context.new_page()
+        page.goto(URL)
+        expect(page.locator('html')).to_have_attribute('data-telegram-theme', 'light')
+        expect(page.locator('body')).to_have_css('background-color', 'rgb(245, 244, 239)')
+        expect(page.locator('main')).to_have_css('padding-top', '24px')
+        assert page.evaluate('window.sdkEvents') == ['themeChanged']
+        expect(page.locator('#play')).to_be_enabled()
+        print('PASS: older SDK without safe-area APIs')
+
+    with browser.new_context(color_scheme='dark') as context:
+        context.add_init_script("""(() => {
+          window.Telegram = {WebApp: {initData: '', colorScheme: 'light',
+            ready() { throw new Error('Unexpected SDK ready'); }}};
+        })();""")
+        page = context.new_page()
+        page.goto(URL)
+        expect(page.locator('#play')).to_be_enabled()
+        assert page.locator('html').get_attribute('data-telegram-theme') is None
+        expect(page.locator('body')).to_have_css('background-color', 'rgb(21, 28, 25)')
+        expect(page.locator('.tag')).to_have_text('LOCAL PROTOTYPE / 0.1')
+        print('PASS: SDK without launch data preserves ordinary browser mode')
+
+
 with sync_playwright() as pw:
     options = {'headless': True, 'args': ['--no-sandbox']}
     if os.environ.get('CHROMIUM_PATH'):
         options['executable_path'] = os.environ['CHROMIUM_PATH']
     browser = pw.chromium.launch(**options)
-    page = browser.new_page(viewport={'width': 390, 'height': 844})
+    context = browser.new_context(viewport={'width': 390, 'height': 844})
+    page = context.new_page()
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
+    page.context.route('https://telegram.org/js/telegram-web-app.js', lambda route: route.abort())
     page.goto(URL)
+    if URL.startswith('http://'):
+        assert page.locator('script[src="https://telegram.org/js/telegram-web-app.js"]').count() == 0
+        assert page.locator('html').get_attribute('data-telegram-theme') is None
+        print('PASS: local HTTP does not load Telegram SDK')
     check_progress_module(page)
     audio = page.locator('#audio')
     play = page.locator('#play')
@@ -136,4 +226,5 @@ with sync_playwright() as pw:
     assert other.locator('#audio').evaluate('(a) => a.currentTime') < 1
     print('PASS: malformed storage recovery')
     assert not errors, errors
+    check_telegram_ui(browser)
     browser.close()

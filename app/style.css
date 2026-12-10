@@ -1,3 +1,23 @@
 :root { font-family: system-ui, sans-serif; color-scheme: light dark; --bg: #f5f4ef; --panel: #fff; --text: #232b29; --muted: #59645f; --line: #dce1dc; --accent: #28644f; --active: #e4efe8; }
 @media (prefers-color-scheme: dark) { :root { --bg: #151c19; --panel: #202a25; --text: #f3f5ef; --muted: #b6c1b9; --line: #3b4940; --accent: #9bd5b6; --active: #30453a; } }
 * { box-sizing: border-box; } body { margin: 0; background: var(--bg); color: var(--text); } main { max-width: 660px; margin: auto; padding: 24px 16px 40px; } header, .times, .settings { display: flex; justify-content: space-between; align-items: center; gap: 12px; } header { margin-bottom: 24px; flex-wrap: wrap; } .brand { font-size: 24px; font-weight: 750; letter-spacing: -1px; } .accent { color: var(--accent); } .tag,.eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 1.1px; color: var(--muted); } .player,.chapters { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 20px; margin-bottom: 16px; } .book { display: flex; align-items: center; gap: 16px; } .cover { display: grid; align-content: center; justify-items: center; flex-shrink: 0; width: 84px; height: 100px; border-radius: 8px; color: #fff; background: #28644f; } .cover span { font-size: 32px; font-weight: 700; } .cover small { font-size: 8px; letter-spacing: 1px; } h1 { font-size: clamp(20px,5vw,28px); margin: 4px 0; line-height: 1.1; } h2 { font-size: 17px; margin: 0 0 12px; } p { margin: 6px 0; } .muted,footer { color: var(--muted); font-size: 13px; } .chapter-label { font-weight: 650; margin: 24px 0 10px; } #seek { width: 100%; margin: 6px 0; height: 24px; accent-color: var(--accent); cursor: pointer; } .times { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; } .controls { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 6px; margin: 20px 0; } button,select { color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 9px; font: inherit; min-height: 44px; cursor: pointer; } button { padding: 6px 3px; font-size: 14px; } button.primary { background: var(--accent); color: var(--bg); font-weight: 700; border-color: var(--accent); } button:disabled { opacity: .48; cursor: default; } button:focus-visible,select:focus-visible,input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; } select { padding: 0 10px; } .settings { border-top: 1px solid var(--line); padding-top: 12px; } #status { font-size: 14px; margin-top: 16px; } .chapter-button { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 10px 12px; margin-top: 8px; text-align: left; } .chapter-button[aria-current="true"] { background: var(--active); border-color: var(--accent); font-weight: 650; } footer { text-align: center; line-height: 1.5; } .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } @media(max-width: 360px){ .player,.chapters {padding: 14px;} .controls{gap:4px;} button{font-size:12px;} }
+
+/* Telegram color scheme overrides the OS preference, with browser fallbacks. */
+:root[data-telegram-theme="light"] { color-scheme: light; --bg: #f5f4ef; --panel: #fff; --text: #232b29; --muted: #59645f; --line: #dce1dc; --accent: #28644f; --active: #e4efe8; }
+:root[data-telegram-theme="dark"] { color-scheme: dark; --bg: #151c19; --panel: #202a25; --text: #f3f5ef; --muted: #b6c1b9; --line: #3b4940; --accent: #9bd5b6; --active: #30453a; }
+:root[data-telegram-theme] button.primary { color: var(--button-text, var(--bg)); }
+
+/* Device and Telegram UI insets are independent; avoid counting device insets twice. */
+:root main {
+  padding-top: calc(24px + max(env(safe-area-inset-top, 0px), var(--liska-safe-top, 0px)) + var(--liska-content-top, 0px));
+  padding-right: calc(16px + max(env(safe-area-inset-right, 0px), var(--liska-safe-right, 0px)) + var(--liska-content-right, 0px));
+  padding-bottom: calc(40px + max(env(safe-area-inset-bottom, 0px), var(--liska-safe-bottom, 0px)) + var(--liska-content-bottom, 0px));
+  padding-left: calc(16px + max(env(safe-area-inset-left, 0px), var(--liska-safe-left, 0px)) + var(--liska-content-left, 0px));
+}
+.book > div:last-child { min-width: 0; overflow-wrap: anywhere; }
+.chapter-button, .chapter-label { overflow-wrap: anywhere; }
+@media (max-width: 360px) {
+  :root .controls { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); }
+  :root .controls button { min-width: 0; overflow-wrap: anywhere; }
+  :root .settings { flex-wrap: wrap; }
+}
