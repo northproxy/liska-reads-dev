@@ -1,9 +1,11 @@
 """Purpose: Register uploaded audiobook tracks in a private catalog.
-Phase: 1.3.1 — Telegram Connection.
+Phase: 1.3.1 — Telegram Connection; shared download helper for Phase 1.3.2.
 Lifecycle: MAINTENANCE.
 Description: Run before uploading tracks; verify downloaded bytes using SHA-256.
-Side Effects: Consumes bot updates and atomically updates the selected private
-    catalog. No uploads, audio copies, or channel changes are made.
+    The download helper can also copy verified-size bytes to a caller-owned sink.
+Side Effects: Registration CLI consumes bot updates and atomically updates the
+    selected private catalog; the shared helper may write to a caller-owned sink.
+    The CLI creates no audio copies or uploads and makes no channel changes.
 """
 import argparse
 import getpass
@@ -46,11 +48,12 @@ class Telegram:
         except Exception:
             raise RuntimeError(f'Telegram {method} failed; check connectivity, token or bot settings.') from None
 
-    def digest(self, file_id, expected_size):
+    def digest(self, file_id, expected_size, *, sink=None):
+        """Hash downloaded bytes; optionally copy them to a private sink."""
         if not 0 < expected_size <= LIMIT:
             raise ValueError('File exceeds the Cloud API test limit')
         info = self.call('getFile', file_id=file_id)
-        path = info.get('file_path')
+        path = info.get('file_path') if isinstance(info, dict) else None
         if not isinstance(path, str) or not re.fullmatch(r'[A-Za-z0-9_./-]+', path) or '..' in path.split('/') or path.startswith('/'):
             raise RuntimeError('Invalid Telegram file path')
         try:
@@ -62,6 +65,8 @@ class Telegram:
                     if size > expected_size:
                         raise ValueError('Unexpected size')
                     sha.update(chunk)
+                    if sink is not None:
+                        sink.write(chunk)
             if size != expected_size:
                 raise ValueError('Unexpected size')
             return sha.hexdigest()

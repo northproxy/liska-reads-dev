@@ -1,17 +1,30 @@
 """Purpose: Serve the local audiobook prototype without a build step.
-Phase: 1.3 — Node.js removal, local prototype and regression testing.
+Phase: 1.3.2 — Telegram Playback.
 Lifecycle: DEVELOPMENT.
 Description: Run from the project with Python 3.11+; listen only on loopback
     and serve explicit application assets and synthetic MP3 byte ranges.
-Side Effects: Opens a local HTTP socket on port 5173 until stopped. Reads
-    approved files only; does not write files or contact Telegram.
+    Telegram mode preloads two registered test tracks and verifies their bytes.
+Side Effects: Opens a local HTTP socket on port 5173 until stopped. Telegram
+    mode reads the private demo catalog and downloads test audio into memory.
+    No files are written, no channel changes are made, and no updates are consumed.
 """
 
+import argparse
+import getpass
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+import json
 import os
 from pathlib import Path
 import re
 import stat
+import warnings
+
+if __package__:
+    from .register_telegram import KEYS, LIMIT, Telegram
+else:
+    from register_telegram import KEYS, LIMIT, Telegram
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = '127.0.0.1'
@@ -29,6 +42,14 @@ ROUTES = {
 }
 
 
+# Exact public test recordings in main: size and Git blob identity.
+# The private catalog additionally supplies the SHA-256 verified at registration.
+DEMO_AUDIO = {
+    'chapter-01.mp3': (660067, '02c826dc0974617875ecab56c09b37d31fc64550'),
+    'chapter-02.mp3': (631646, '9a2e4670708662dc06162991950d59111874ddde'),
+}
+
+
 def approved_file(root, relative):
     """Reject symlinks and Windows reparse points along the approved path."""
     path = root
@@ -42,6 +63,60 @@ def approved_file(root, relative):
     if not stat.S_ISREG(info.st_mode):
         raise FileNotFoundError('Not a regular file')
     return path
+
+
+def load_telegram_audio(root, api):
+    """Load only the two registered public samples; fail before serving any bytes."""
+    path = approved_file(root, 'library/telegram-demo/catalog.json')
+    catalog = json.loads(path.read_text(encoding='utf-8'))
+    if (not isinstance(catalog, dict) or catalog.get('schemaVersion') != 1
+            or catalog.get('bookId') != 'telegram-demo'
+            or catalog.get('trackCount') != len(DEMO_AUDIO)
+            or not isinstance(catalog.get('tracks'), list)
+            or len(catalog['tracks']) != len(DEMO_AUDIO)):
+        raise ValueError('Invalid Telegram demo catalog')
+    tracks = {}
+    for track in catalog['tracks']:
+        if not isinstance(track, dict):
+            raise ValueError('Invalid Telegram demo track')
+        name = track.get('sourceFile')
+        if not isinstance(name, str) or name not in DEMO_AUDIO or name in tracks:
+            raise ValueError('Unexpected or duplicate demo recording')
+        expected_size, _ = DEMO_AUDIO[name]
+        size = track.get('sizeBytes')
+        digest = track.get('sha256')
+        if (type(size) is not int or size != expected_size or not 0 < size <= LIMIT
+                or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+                or track.get('trackId') != f'telegram-demo-{digest}'):
+            raise ValueError('Invalid demo recording metadata')
+        mapping = track.get('telegram')
+        if (not isinstance(mapping, dict) or set(mapping) != set(KEYS)
+                or type(mapping['chatId']) is not int or mapping['chatId'] >= 0
+                or type(mapping['messageId']) is not int or mapping['messageId'] <= 0
+                or any(not isinstance(mapping[key], str) or not mapping[key].strip()
+                       for key in ('fileId', 'fileUniqueId'))):
+            raise ValueError('Incomplete Telegram mapping')
+        tracks[name] = track
+    mappings = [track['telegram'] for track in tracks.values()]
+    if (len({m['chatId'] for m in mappings}) != 1
+            or any(len({m[key] for m in mappings}) != len(DEMO_AUDIO)
+                   for key in ('messageId', 'fileId', 'fileUniqueId'))):
+        raise ValueError('Inconsistent Telegram mappings')
+
+    verified = {}
+    for name, (expected_size, expected_blob) in DEMO_AUDIO.items():
+        track = tracks[name]
+        with BytesIO() as buffer:
+            digest = api.digest(track['telegram']['fileId'], expected_size, sink=buffer)
+            data = buffer.getvalue()
+        if len(data) != expected_size or digest != track['sha256']:
+            raise ValueError('Telegram audio does not match the catalog')
+        # Git blob identity is an additional allowlist, not a replacement for SHA-256.
+        blob = hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest()
+        if blob != expected_blob:
+            raise ValueError('Telegram audio is not an approved public sample')
+        verified[f'/audio/{name}'] = data
+    return verified
 
 
 def byte_range(value, size):
@@ -80,18 +155,30 @@ class StaticHandler(BaseHTTPRequestHandler):
     do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = method_not_allowed
 
     def serve_asset(self, head_only):
-        route = ROUTES.get(self.path.partition('?')[0])
+        url = self.path.partition('?')[0]
+        route = ROUTES.get(url)
         if route is None:
             self.send_error(404)
             return
         relative, content_type = route
-        try:
-            stream = approved_file(self.server.project_root, relative).open('rb')
-        except OSError:
-            self.send_error(404)
-            return
+        media_source = None
+        if content_type == 'audio/mpeg' and self.server.telegram_audio is not None:
+            data = self.server.telegram_audio.get(url)
+            if data is None:
+                self.send_error(503)
+                return
+            stream = BytesIO(data)
+            media_source = 'telegram'
+        else:
+            try:
+                stream = approved_file(self.server.project_root, relative).open('rb')
+            except OSError:
+                self.send_error(404)
+                return
+            if content_type == 'audio/mpeg':
+                media_source = 'local'
         with stream:
-            size = os.fstat(stream.fileno()).st_size
+            size = len(data) if media_source == 'telegram' else os.fstat(stream.fileno()).st_size
             start, end, status = 0, size - 1, 200
             # Range applies only to GET. HEAD returns full resource headers.
             ranges = [] if head_only else self.headers.get_all('Range', [])
@@ -116,6 +203,9 @@ class StaticHandler(BaseHTTPRequestHandler):
             self.send_header('Accept-Ranges', 'bytes')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
+            if media_source is not None:
+                self.send_header('X-Liska-Media-Source', media_source)
+                self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
             if status == 206:
                 self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
             try:
@@ -135,23 +225,43 @@ class StaticHandler(BaseHTTPRequestHandler):
                 return
 
 
-def create_server(project_root=ROOT, port=PORT):
+def create_server(project_root=ROOT, port=PORT, *, telegram_api=None):
     root = Path(project_root).resolve(strict=True)
+    audio = None if telegram_api is None else load_telegram_audio(root, telegram_api)
     server = ThreadingHTTPServer((HOST, port), StaticHandler)
     server.project_root = root
+    server.telegram_audio = audio
     return server
 
 
 def main():
+    parser = argparse.ArgumentParser(description='Serve the local audiobook prototype.')
+    parser.add_argument('--mode', choices=('local', 'telegram'), default='local')
+    args = parser.parse_args()
     try:
-        with create_server() as server:
-            print(f'Local prototype: http://{HOST}:{PORT}/', flush=True)
+        api = None
+        if args.mode == 'telegram':
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', getpass.GetPassWarning)
+                api = Telegram(getpass.getpass('Bot token: '))
+            print('Downloading registered Telegram test tracks...', flush=True)
+        with create_server(telegram_api=api) as server:
+            if args.mode == 'telegram':
+                print('Telegram playback: 2/2 tracks verified (SHA-256).', flush=True)
+            print(f'{args.mode.capitalize()} prototype: http://{HOST}:{PORT}/', flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
                 print('\nServer stopped.')
-    except OSError:
-        print('Could not start the local server. Check whether port 5173 is in use.')
+    except KeyboardInterrupt:
+        print('\nStartup cancelled.')
+        return 130
+    except (OSError, ValueError, RuntimeError, EOFError, getpass.GetPassWarning):
+        if args.mode == 'telegram':
+            print('Telegram playback could not start. Check the registered demo catalog, '
+                  'bot token, connectivity and local port 5173.')
+        else:
+            print('Could not start the local server. Check whether port 5173 is in use.')
         return 1
     return 0
 
