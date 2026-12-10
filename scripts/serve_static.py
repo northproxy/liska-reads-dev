@@ -14,7 +14,6 @@ Side Effects: Opens a local HTTP socket on port 5173 until stopped. Telegram
 import argparse
 from collections import OrderedDict
 from contextlib import nullcontext
-import getpass
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -24,16 +23,17 @@ from pathlib import Path
 import re
 import stat
 import threading
-import warnings
 
 if __package__:
     from .register_telegram import KEYS, LIMIT, Telegram
     from .probe_mtproto import CHUNK, StreamingSource
     from .book_stream import BookSource
+    from .telegram_config import secret
 else:
     from register_telegram import KEYS, LIMIT, Telegram
     from probe_mtproto import CHUNK, StreamingSource
     from book_stream import BookSource
+    from telegram_config import secret
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = '127.0.0.1'
@@ -386,9 +386,7 @@ def main():
     try:
         api = None
         if args.mode == 'telegram':
-            with warnings.catch_warnings():
-                warnings.simplefilter('error', getpass.GetPassWarning)
-                api = Telegram(getpass.getpass('Bot token: '))
+            api = Telegram(secret('Bot token: '))
             print('Downloading registered Telegram test tracks...', flush=True)
         source_context = (StreamingSource.from_catalog(ROOT) if args.mode == 'mtproto'
                           else BookSource.from_catalog(ROOT) if args.mode == 'mtproto-book' else nullcontext())

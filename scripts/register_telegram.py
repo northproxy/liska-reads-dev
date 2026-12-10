@@ -8,7 +8,6 @@ Side Effects: Registration CLI consumes bot updates and atomically updates the
     The CLI creates no audio copies or uploads and makes no channel changes.
 """
 import argparse
-import getpass
 import hashlib
 import json
 from pathlib import Path
@@ -17,6 +16,11 @@ import sys
 import tempfile
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 from urllib.parse import quote
+
+if __package__:
+    from .telegram_config import secret
+else:
+    from telegram_config import secret
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 20 * 1024 * 1024
@@ -127,7 +131,7 @@ def main():
     if all(all(t['telegram'].values()) for t in tracks):
         print('All tracks already registered. No changes made.')
         return
-    api = Telegram(getpass.getpass('Bot token: '))
+    api = Telegram(secret('Bot token: '))
     bot = api.call('getMe')
     print(f'Connected to @{bot["username"]}')
     if api.call('getWebhookInfo').get('url'):

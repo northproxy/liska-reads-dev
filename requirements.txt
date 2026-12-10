@@ -1,2 +1,3 @@
 mutagen==1.47.0
 Telethon==1.46.0
+python-dotenv==1.2.2

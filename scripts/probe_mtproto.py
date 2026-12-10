@@ -9,23 +9,20 @@ Side Effects: Authenticates a bot and reads Telegram media; uses an in-memory
 """
 import argparse
 import asyncio
-import getpass
 import hashlib
 import json
 from pathlib import Path
 import re
 import time
 import threading
-import warnings
+
+if __package__:
+    from .telegram_config import secret
+else:
+    from telegram_config import secret
 
 ROOT = Path(__file__).resolve().parents[1]
 CHUNK = 512 * 1024
-
-
-def secret(prompt):
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', getpass.GetPassWarning)
-        return getpass.getpass(prompt).strip()
 
 
 def load_catalog(path):
