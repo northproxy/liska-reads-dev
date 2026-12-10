@@ -5,10 +5,15 @@ export function clampPosition(position, duration) {
   return Number.isFinite(position) && Number.isFinite(duration) && duration > 0
     ? Math.min(Math.max(0, position), duration) : 0;
 }
-export function parseProgress(raw, chapterIds) {
+export function parseProgress(raw, chapterIds, legacyChapterId) {
   if (!raw) return null;
   try {
     const p = JSON.parse(raw);
+    if (p && BOOK_ID === 'sapiens' && p.bookId === BOOK_ID && p.chapterId === '04_15'
+        && legacyChapterId && chapterIds.includes(legacyChapterId)) {
+      p.chapterId = legacyChapterId;
+      if (p.completed && legacyChapterId !== chapterIds.at(-1)) p.completed = false;
+    }
     if (!p || p.version !== 1 || p.bookId !== BOOK_ID || !chapterIds.includes(p.chapterId)
       || typeof p.positionSeconds !== 'number' || !Number.isFinite(p.positionSeconds) || p.positionSeconds < 0
       || !SPEEDS.some(s => s === p.speed) || typeof p.completed !== 'boolean'
@@ -17,11 +22,13 @@ export function parseProgress(raw, chapterIds) {
     return p;
   } catch { return null; }
 }
-export function readProgress(storage, chapterIds) {
-  return parseProgress(storage.getItem(STORAGE_KEY), chapterIds);
+export function readProgress(storage, chapterIds, legacyChapterId, key = STORAGE_KEY) {
+  const raw = storage.getItem(key);
+  return parseProgress(raw === null && key !== STORAGE_KEY ? storage.getItem(STORAGE_KEY) : raw,
+    chapterIds, legacyChapterId);
 }
-export function writeProgress(storage, progress) {
-  storage.setItem(STORAGE_KEY, JSON.stringify(progress));
+export function writeProgress(storage, progress, key = STORAGE_KEY) {
+  storage.setItem(key, JSON.stringify(progress));
 }
 export function formatTime(seconds) {
   const total = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;

@@ -4,7 +4,7 @@ Lifecycle: DEVELOPMENT.
 Description: Run from the project with Python 3.11+; listen only on loopback
     and serve explicit application assets and synthetic MP3 byte ranges.
     Telegram mode preloads two registered test tracks and verifies their bytes.
-    MTProto mode serves one owner-selected large chapter in bounded blocks.
+    MTProto modes serve one chapter or a registered book in bounded blocks.
 Side Effects: Opens a local HTTP socket on port 5173 until stopped. Telegram
     mode reads the private demo catalog and downloads test audio into memory.
     MTProto mode uses an in-memory bot session and an eight MiB block cache.
@@ -29,9 +29,11 @@ import warnings
 if __package__:
     from .register_telegram import KEYS, LIMIT, Telegram
     from .probe_mtproto import CHUNK, StreamingSource
+    from .book_stream import BookSource
 else:
     from register_telegram import KEYS, LIMIT, Telegram
     from probe_mtproto import CHUNK, StreamingSource
+    from book_stream import BookSource
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = '127.0.0.1'
@@ -175,8 +177,8 @@ class StaticHandler(BaseHTTPRequestHandler):
                 and self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin')
                 and self.headers.get('Origin') in (None, f'http://{expected}'))
 
-    def serve_stream(self, head_only):
-        source = self.server.stream_source
+    def serve_stream(self, head_only, source=None):
+        source = self.server.stream_source if source is None else source
         size = source.size
         start, end, status = 0, size - 1, 200
         ranges = [] if head_only else self.headers.get_all('Range', [])
@@ -242,16 +244,31 @@ class StaticHandler(BaseHTTPRequestHandler):
         # A browser can open a new range while an old socket is still active.
         with self.server.stream_lock:
             cache = self.server.stream_cache
-            if offset in cache:
-                cache.move_to_end(offset)
-                return cache[offset]
+            key = (source.cache_id, offset) if hasattr(source, "cache_id") else offset
+            if key in cache:
+                cache.move_to_end(key)
+                return cache[key]
             block = source.read_block(offset)
             if not isinstance(block, bytes) or len(block) != min(CHUNK, source.size - offset):
                 raise RuntimeError('Invalid upstream block')
-            cache[offset] = block
+            cache[key] = block
             if len(cache) > 16:
                 cache.popitem(last=False)
             return block
+
+    def serve_private_bytes(self, data, mime, head_only):
+        self.send_response(200)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     def serve_asset(self, head_only):
         url = self.path.partition('?')[0]
@@ -262,7 +279,19 @@ class StaticHandler(BaseHTTPRequestHandler):
             if not self.stream_request_allowed():
                 self.send_error(403)
                 return
-            if url == STREAM_URL:
+            book = self.server.book_source
+            if book is not None:
+                if url in book.routes:
+                    self.serve_stream(head_only, book.routes[url])
+                    return
+                if url == '/mtproto/catalog.json':
+                    self.serve_private_bytes(json.dumps(book.config, ensure_ascii=False).encode('utf-8'),
+                                             'application/json; charset=utf-8', head_only)
+                    return
+                if url == '/mtproto/cover' and book.cover:
+                    self.serve_private_bytes(*book.cover, head_only)
+                    return
+            elif url == STREAM_URL:
                 self.serve_stream(head_only)
                 return
             url = STREAM_ASSETS.get(url, '')
@@ -335,15 +364,16 @@ class StaticHandler(BaseHTTPRequestHandler):
                 return
 
 
-def create_server(project_root=ROOT, port=PORT, *, telegram_api=None, stream_source=None):
-    if telegram_api is not None and stream_source is not None:
+def create_server(project_root=ROOT, port=PORT, *, telegram_api=None, stream_source=None, book_source=None):
+    if sum(x is not None for x in (telegram_api, stream_source, book_source)) > 1:
         raise ValueError('Select one Telegram transport')
     root = Path(project_root).resolve(strict=True)
     audio = None if telegram_api is None else load_telegram_audio(root, telegram_api)
     server = ThreadingHTTPServer((HOST, port), StaticHandler)
     server.project_root = root
     server.telegram_audio = audio
-    server.stream_source = stream_source
+    server.stream_source = stream_source if book_source is None else book_source
+    server.book_source = book_source
     server.stream_lock = threading.Lock()
     server.stream_cache = OrderedDict()
     return server
@@ -351,7 +381,7 @@ def create_server(project_root=ROOT, port=PORT, *, telegram_api=None, stream_sou
 
 def main():
     parser = argparse.ArgumentParser(description='Serve the local audiobook prototype.')
-    parser.add_argument('--mode', choices=('local', 'telegram', 'mtproto'), default='local')
+    parser.add_argument('--mode', choices=('local', 'telegram', 'mtproto', 'mtproto-book'), default='local')
     args = parser.parse_args()
     try:
         api = None
@@ -361,13 +391,16 @@ def main():
                 api = Telegram(getpass.getpass('Bot token: '))
             print('Downloading registered Telegram test tracks...', flush=True)
         source_context = (StreamingSource.from_catalog(ROOT) if args.mode == 'mtproto'
-                          else nullcontext())
-        with source_context as source, create_server(telegram_api=api, stream_source=source) as server:
+                          else BookSource.from_catalog(ROOT) if args.mode == 'mtproto-book' else nullcontext())
+        with source_context as source, create_server(telegram_api=api, stream_source=source if args.mode == 'mtproto' else None,
+                                                    book_source=source if args.mode == 'mtproto-book' else None) as server:
             if args.mode == 'telegram':
                 print('Telegram playback: 2/2 tracks verified (SHA-256).', flush=True)
-            suffix = 'mtproto/' if args.mode == 'mtproto' else ''
+            suffix = 'mtproto/' if args.mode.startswith('mtproto') else ''
             if args.mode == 'mtproto':
                 print('MTProto message and size verified; no full download at startup.', flush=True)
+            if args.mode == 'mtproto-book':
+                print(f'MTProto book: {len(source.tracks)} registered tracks; no full download at startup.', flush=True)
             print(f'{args.mode.capitalize()} prototype: http://{HOST}:{PORT}/{suffix}', flush=True)
             try:
                 server.serve_forever()
@@ -377,7 +410,7 @@ def main():
         print('\nStartup cancelled.')
         return 130
     except Exception as exc:
-        if args.mode == 'mtproto':
+        if args.mode.startswith('mtproto'):
             print(f'MTProto startup failed: {type(exc).__name__}. Check credentials, catalog, message and connectivity.')
         elif args.mode == 'telegram':
             print('Telegram playback could not start. Check the registered demo catalog, '

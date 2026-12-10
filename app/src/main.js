@@ -1,7 +1,14 @@
-import { BOOK_ID, clampPosition, formatTime, readProgress, writeProgress } from './progress.js';
+import { BOOK_ID, STORAGE_KEY, clampPosition, formatTime, readProgress, writeProgress } from './progress.js';
 
 const streaming = BOOK_ID === 'sapiens';
-const chapters = streaming ? [
+let config = null;
+if (streaming) {
+  const response = await fetch('./catalog.json', { cache: 'no-store' });
+  if (response.ok) config = await response.json();
+  else if (response.status !== 404) throw new Error('Book catalog unavailable');
+}
+const progressKey = config ? `${STORAGE_KEY}:full` : STORAGE_KEY;
+const chapters = config ? config.chapters : streaming ? [
   { id: '04_15', title: 'Large MP3 test chapter', url: './audio/chapter.mp3' },
 ] : [
   { id: 'chapter-01', title: 'Chapter 1 — A quiet morning', url: './audio/chapter-01.mp3' },
@@ -13,9 +20,19 @@ function element(id) {
   return node;
 }
 if (streaming) {
-  element('book-title').textContent = 'Sapiens — streaming test';
+  element('book-title').textContent = config?.title || 'Sapiens — streaming test';
   document.querySelector('.book .eyebrow').textContent = 'PRIVATE LOCAL TEST';
-  document.querySelector('.book .muted').textContent = 'MTProto · One chapter';
+  document.querySelector('.book .muted').textContent = config
+    ? [config.author, config.narrator, `${chapters.length} tracks`].filter(Boolean).join(' · ')
+    : 'MTProto · One chapter';
+  if (config?.cover) {
+    const cover = document.querySelector('.book .cover');
+    const image = document.createElement('img');
+    image.src = config.cover;
+    image.alt = '';
+    image.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block';
+    cover.replaceChildren(image);
+  }
   document.querySelector('footer').textContent = 'Local owner-only experiment. Not a private-access release.';
 }
 const audio = element('audio');
@@ -57,7 +74,7 @@ function save() {
   try {
     writeProgress(window.localStorage, { version: 1, bookId: BOOK_ID, chapterId: chapters[index].id,
       positionSeconds: clampPosition(audio.currentTime, audio.duration), speed: Number(speed.value),
-      completed, updatedAt: Date.now() });
+      completed, updatedAt: Date.now() }, progressKey);
     storageStatus.textContent = 'Progress saved in this browser.';
   } catch { storageStatus.textContent = 'Local storage unavailable. Progress may not survive a reload.'; }
   lastSaved = performance.now();
@@ -154,7 +171,7 @@ window.addEventListener('pagehide', save);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); });
 window.setInterval(() => { if (ready && !audio.paused && performance.now() - lastSaved >= 5000) save(); }, 1000);
 try {
-  const saved = readProgress(window.localStorage, chapters.map(c => c.id));
+  const saved = readProgress(window.localStorage, chapters.map(c => c.id), config?.legacyChapterId, progressKey);
   if (saved) {
     speed.value = String(saved.speed);
     loadChapter(chapters.findIndex(c => c.id === saved.chapterId), saved.positionSeconds, false, saved.completed);
