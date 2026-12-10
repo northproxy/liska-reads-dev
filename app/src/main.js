@@ -3,20 +3,20 @@ import { BOOK_ID, clampPosition, formatTime, readProgress, writeProgress } from 
 const chapters = [
   { id: 'chapter-01', title: 'Chapter 1 — A quiet morning', url: './audio/chapter-01.mp3' },
   { id: 'chapter-02', title: 'Chapter 2 — The evening walk', url: './audio/chapter-02.mp3' },
-] as const;
-function element<T extends HTMLElement>(id: string): T {
+];
+function element(id) {
   const node = document.getElementById(id);
   if (!node) throw new Error(`Missing element: ${id}`);
-  return node as T;
+  return node;
 }
-const audio = element<HTMLAudioElement>('audio');
-const seek = element<HTMLInputElement>('seek');
-const play = element<HTMLButtonElement>('play');
-const previous = element<HTMLButtonElement>('previous');
-const next = element<HTMLButtonElement>('next');
-const back = element<HTMLButtonElement>('back');
-const forward = element<HTMLButtonElement>('forward');
-const speed = element<HTMLSelectElement>('speed');
+const audio = element('audio');
+const seek = element('seek');
+const play = element('play');
+const previous = element('previous');
+const next = element('next');
+const back = element('back');
+const forward = element('forward');
+const speed = element('speed');
 const status = element('status');
 const storageStatus = element('storage-status');
 const chapterList = element('chapter-list');
@@ -28,7 +28,7 @@ let pendingAutoplay = false;
 let lastSaved = performance.now();
 let generation = 0;
 
-function render(): void {
+function render() {
   const duration = Number.isFinite(audio.duration) && ready ? audio.duration : 0;
   const position = ready ? audio.currentTime : pendingPosition;
   seek.max = String(duration);
@@ -43,7 +43,7 @@ function render(): void {
   element('chapter-title').textContent = chapters[index].title;
   [...chapterList.children].forEach((button, i) => button.setAttribute('aria-current', String(i === index)));
 }
-function save(): void {
+function save() {
   if (!ready || audio.error) return;
   try {
     writeProgress(window.localStorage, { version: 1, bookId: BOOK_ID, chapterId: chapters[index].id,
@@ -53,7 +53,7 @@ function save(): void {
   } catch { storageStatus.textContent = 'Local storage unavailable. Progress may not survive a reload.'; }
   lastSaved = performance.now();
 }
-async function start(): Promise<void> {
+async function start() {
   const currentGeneration = generation;
   try {
     await audio.play();
@@ -63,7 +63,7 @@ async function start(): Promise<void> {
   }
   render();
 }
-function loadChapter(target: number, position = 0, autoplay = false, finished = false): void {
+function loadChapter(target, position = 0, autoplay = false, finished = false) {
   if (!chapters[target]) return;
   // Ignore pause and seek events from the previous source during replacement.
   ready = false;
@@ -78,13 +78,13 @@ function loadChapter(target: number, position = 0, autoplay = false, finished = 
   audio.load();
   render();
 }
-function selectChapter(target: number): void {
+function selectChapter(target) {
   if (target === index || !chapters[target]) return;
   const wasPlaying = !audio.paused;
   save();
   loadChapter(target, 0, wasPlaying);
 }
-function moveTo(position: number): void {
+function moveTo(position) {
   if (!ready) return;
   completed = false;
   audio.currentTime = clampPosition(position, audio.duration);

@@ -1,9 +1,71 @@
-"""Run browser smoke scenarios against a running local static or Vite server."""
+"""Purpose: Exercise progress helpers and the local audiobook player in Chromium.
+Phase: 1.1 and 1.3 — browser regression after Node.js removal.
+Lifecycle: DEVELOPMENT.
+Description: Run with Python Playwright against the running Python static server.
+Side Effects: Opens an isolated browser context with temporary localStorage.
+    Does not modify project files or contact Telegram.
+"""
 import os
 from playwright.sync_api import sync_playwright, expect
 
 URL = os.environ.get('LISKA_TEST_URL', 'http://127.0.0.1:5173/')
 KEY = 'liska-reads:progress:v1:demo-book'
+
+def check_progress_module(page):
+    # Run the former Node.js unit scenarios in the browser's JavaScript engine.
+    results = page.evaluate(r"""async () => {
+      const { BOOK_ID, STORAGE_KEY, parseProgress, clampPosition, formatTime,
+              readProgress, writeProgress } = await import('./src/progress.js');
+      const ids = ['chapter-01', 'chapter-02'];
+      const valid = {version:1,bookId:BOOK_ID,chapterId:ids[1],positionSeconds:42.5,
+                     speed:1.25,completed:false,updatedAt:123};
+      const results = [];
+      function equal(actual, expected) {
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+          throw new Error('Unexpected progress result');
+        }
+      }
+      function raises(fn) {
+        let thrown = false;
+        try { fn(); } catch { thrown = true; }
+        if (!thrown) throw new Error('Expected storage error');
+      }
+      function check(name, fn) { fn(); results.push(name); }
+      check('valid progress round trip', () => equal(parseProgress(JSON.stringify(valid), ids), valid));
+      check('missing or malformed progress', () => {
+        for (const raw of [null, '', '{', 'null', '[]']) equal(parseProgress(raw, ids), null);
+      });
+      check('reject invalid progress fields', () => {
+        for (const patch of [{version:2}, {bookId:'other'}, {chapterId:'unknown'},
+          {positionSeconds:-1}, {positionSeconds:'12'}, {speed:9}, {completed:'false'},
+          {completed:true,chapterId:ids[0]}, {updatedAt:-1}]) {
+          equal(parseProgress(JSON.stringify({...valid,...patch}), ids), null);
+        }
+      });
+      check('clamp positions', () => {
+        equal(clampPosition(-4,100),0); equal(clampPosition(104,100),100);
+        equal(clampPosition(42,100),42); equal(clampPosition(42,NaN),0);
+        equal(clampPosition(Infinity,100),0);
+      });
+      check('format playback times', () => {
+        equal(formatTime(65.9),'1:05'); equal(formatTime(3665),'1:01:05'); equal(formatTime(NaN),'0:00');
+      });
+      check('storage adapter', () => {
+        const map = new Map();
+        const storage = {getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)};
+        writeProgress(storage,valid); equal(map.has(STORAGE_KEY),true);
+        equal(readProgress(storage,ids),valid);
+      });
+      check('storage errors propagate to the UI boundary', () => {
+        const broken = {getItem(){throw Error('denied')},setItem(){throw Error('quota')}};
+        raises(()=>readProgress(broken,ids)); raises(()=>writeProgress(broken,valid));
+      });
+      return results;
+    }""")
+    assert len(results) == 7
+    for name in results:
+        print(f'PASS: {name}')
+
 
 with sync_playwright() as pw:
     options = {'headless': True, 'args': ['--no-sandbox']}
@@ -14,6 +76,7 @@ with sync_playwright() as pw:
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.goto(URL)
+    check_progress_module(page)
     audio = page.locator('#audio')
     play = page.locator('#play')
     expect(play).to_be_enabled()

@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import sys
 import stat
-
 from mutagen.mp3 import MP3
 from mutagen import MutagenError
 
