@@ -37,6 +37,14 @@
 - Функциональные тесты и проверки безопасности сохраняются как часть разработки и приёмки, независимо от Git. Допускаются промежуточные коммиты до полной функциональной приёмки; не считать функциональный этап завершённым только по факту push.
 - По умолчанию ответ на запрос локального изменения ограничивать кратким описанием, ссылкой на patch и командами проверки и применения. Не добавлять инструкции по staging, commit, push или сообщения коммитов без отдельного запроса. При ошибке или уточнении сначала устранить проблему, не повторяя уже успешно выполненные действия.
 
+## Code transparency and script lifecycle
+
+- Every **new standalone script** MUST begin with a **English-language header** covering `Purpose`, `Phase`, `Lifecycle`, `Description`, and `Side Effects` (including changes to files, databases, configuration, or other resources). Field labels MAY remain in English; descriptions are in English.
+- `Lifecycle` MUST have one primary classification: `ONE_TIME`, `DEVELOPMENT`, `MAINTENANCE`, or `PRODUCTION`. For `ONE_TIME`, state whether it can be deleted after use.
+- Before creating a new standalone script, the AI MUST explain its purpose, location, who/what runs it and when, side effects, how to verify success, and whether it is needed beyond the phase. Include this explanation in approval of the relevant implementation step.
+- Explicit separate approval MUST be obtained before running destructive or potentially irreversible scripts. Script headers MUST be updated when behavior or lifecycle changes.
+- Small ordinary functions and standard framework-generated files do not require standalone-script headers.
+
 ## Языковая политика
 
 - Вся проектная документация Markdown, описания архитектуры, требования, планы и тестовые сценарии — на русском языке.
