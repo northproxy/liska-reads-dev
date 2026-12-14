@@ -1,4 +1,4 @@
-// Optional Telegram Web App SDK integration. No authentication or storage access.
+// Telegram Web App SDK integration and protected-mode session bootstrap.
 const SDK_URL = 'https://telegram.org/js/telegram-web-app.js';
 const COLORS = {
   '--bg': 'bg_color', '--panel': 'secondary_bg_color', '--text': 'text_color',
@@ -17,8 +17,13 @@ function loadSdk() {
     script.src = SDK_URL;
     script.async = true;
     script.referrerPolicy = 'no-referrer';
-    script.onload = () => resolve(window.Telegram?.WebApp ?? null);
-    script.onerror = () => resolve(null);
+    const timer = window.setTimeout(() => resolve(null), 10000);
+    function finish(app) {
+      window.clearTimeout(timer);
+      resolve(app);
+    }
+    script.onload = () => finish(window.Telegram?.WebApp ?? null);
+    script.onerror = () => finish(null);
     document.head.append(script);
   });
 }
@@ -70,4 +75,23 @@ async function initialize() {
 export function initTelegram() {
   initialization ??= initialize();
   return initialization;
+}
+
+// Only the protected HTTPS book calls this function. The server verifies raw launch data.
+export async function authenticateTelegram() {
+  try {
+    await initTelegram();
+    const initData = window.Telegram?.WebApp?.initData;
+    if (typeof initData !== 'string' || !initData) return false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch('./auth', {
+        method: 'POST', headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
+        body: initData, credentials: 'same-origin', cache: 'no-store',
+        redirect: 'error', signal: controller.signal,
+      });
+      return response.status === 204;
+    } finally { window.clearTimeout(timer); }
+  } catch { return false; }
 }

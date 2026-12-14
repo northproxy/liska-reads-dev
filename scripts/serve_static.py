@@ -1,11 +1,12 @@
 """Purpose: Serve the local audiobook prototype without a build step.
-Phase: 1.3.2 — Telegram Playback.
+Phase: 1.4.2 — Hosting Evaluation.
 Lifecycle: DEVELOPMENT.
 Description: Run from the project with Python 3.11+; listen only on loopback
     and serve explicit application assets and synthetic MP3 byte ranges.
     Telegram mode preloads two registered test tracks and verifies their bytes.
     MTProto modes serve one chapter or a registered book in bounded blocks.
-Side Effects: Opens a local HTTP socket on port 5173 until stopped. Telegram
+    Explicit external mode validates Telegram identity and session cookies.
+Side Effects: Opens a loopback HTTP socket on port 5173 or 5174 until stopped. Telegram
     mode reads the private demo catalog and downloads test audio into memory.
     MTProto mode uses an in-memory bot session and an eight MiB block cache.
     No files are written, no channel changes are made, and no updates are consumed.
@@ -29,15 +30,18 @@ if __package__:
     from .probe_mtproto import CHUNK, StreamingSource
     from .book_stream import BookSource
     from .telegram_config import secret
+    from .external_access import ExternalAccess, MAX_INIT_DATA
 else:
     from register_telegram import KEYS, LIMIT, Telegram
     from probe_mtproto import CHUNK, StreamingSource
     from book_stream import BookSource
     from telegram_config import secret
+    from external_access import ExternalAccess, MAX_INIT_DATA
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = '127.0.0.1'
 PORT = 5173
+EXTERNAL_PORT = 5174
 STREAM_URL = '/mtproto/audio/chapter.mp3'
 STREAM_ASSETS = {
     '/mtproto/': '/',
@@ -170,7 +174,62 @@ class StaticHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.end_headers()
 
-    do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = method_not_allowed
+    do_PUT = do_PATCH = do_DELETE = do_OPTIONS = method_not_allowed
+
+    def external_empty(self, status, cookie=None):
+        self.send_response(status)
+        if status != 204:
+            self.send_header('Content-Length', '0')
+        self.send_header('Cache-Control', 'private, no-store')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        if cookie is not None:
+            self.send_header('Set-Cookie', cookie)
+        self.end_headers()
+
+    def external_request_allowed(self, require_origin=False):
+        access = self.server.external_access
+        origins = self.headers.get_all('Origin', [])
+        sites = self.headers.get_all('Sec-Fetch-Site', [])
+        return (self.headers.get_all('Host') == [access.host]
+                and (origins == [access.origin] or (not require_origin and not origins))
+                and sites in ([], ['none'], ['same-origin']))
+
+    def do_POST(self):
+        access = self.server.external_access
+        if access is None or self.path != '/mtproto/auth':
+            self.method_not_allowed()
+            return
+        if not self.external_request_allowed(require_origin=True):
+            self.external_empty(403)
+            return
+        lengths = self.headers.get_all('Content-Length', [])
+        if (len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,10}', lengths[0])
+                or self.headers.get_all('Transfer-Encoding')
+                or self.headers.get_all('Content-Encoding')
+                or len(self.headers.get_all('Content-Type', [])) != 1
+                or self.headers.get_content_type() != 'text/plain'):
+            self.external_empty(400)
+            return
+        length = int(lengths[0])
+        if not 0 < length <= MAX_INIT_DATA:
+            self.external_empty(413)
+            return
+        try:
+            self.connection.settimeout(10)
+            body = self.rfile.read(length)
+            if len(body) != length:
+                self.external_empty(400)
+                return
+            raw = body.decode('utf-8')
+        except (OSError, UnicodeError):
+            self.external_empty(400)
+            return
+        token = access.authorize(raw, self.headers.get_all('Cookie', []))
+        if token is None:
+            self.external_empty(403, access.clear_cookie())
+        else:
+            self.external_empty(204, access.set_cookie(token) if token else None)
+
 
     def stream_request_allowed(self):
         # Prevent browser cross-origin access and DNS rebinding in this local-only mode.
@@ -195,7 +254,7 @@ class StaticHandler(BaseHTTPRequestHandler):
                 self.send_header('Accept-Ranges', 'bytes')
                 self.send_header('Content-Range', f'bytes */{size}')
                 self.send_header('Content-Length', '0')
-                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Cache-Control', 'private, no-store' if self.server.external_access else 'no-store')
                 self.end_headers()
                 return
         try:
@@ -212,7 +271,7 @@ class StaticHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'audio/mpeg')
             self.send_header('Content-Length', str(end - start + 1))
             self.send_header('Accept-Ranges', 'bytes')
-            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Cache-Control', 'private, no-store' if self.server.external_access else 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
             self.send_header('Referrer-Policy', 'no-referrer')
@@ -262,7 +321,7 @@ class StaticHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cache-Control', 'private, no-store' if self.server.external_access else 'no-store')
         self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.end_headers()
@@ -274,11 +333,26 @@ class StaticHandler(BaseHTTPRequestHandler):
 
     def serve_asset(self, head_only):
         url = self.path.partition('?')[0]
+        access = self.server.external_access
+        if access is not None:
+            if self.headers.get_all('Host') != [access.host]:
+                self.external_empty(403)
+                return
+            # Only the Mini App shell is public. Guard all other MTProto routes
+            # before looking up a book, track, size or byte range.
+            if url not in STREAM_ASSETS:
+                if not url.startswith('/mtproto/'):
+                    self.external_empty(404)
+                    return
+                if (not self.external_request_allowed()
+                        or not access.session_valid(self.headers.get_all('Cookie', []))):
+                    self.external_empty(403)
+                    return
         if url.startswith('/mtproto/'):
             if self.server.stream_source is None:
                 self.send_error(404)
                 return
-            if not self.stream_request_allowed():
+            if access is None and not self.stream_request_allowed():
                 self.send_error(403)
                 return
             book = self.server.book_source
@@ -334,7 +408,7 @@ class StaticHandler(BaseHTTPRequestHandler):
                     self.send_header('Accept-Ranges', 'bytes')
                     self.send_header('Content-Range', f'bytes */{size}')
                     self.send_header('Content-Length', '0')
-                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Cache-Control', 'private, no-store' if self.server.external_access else 'no-store')
                     self.end_headers()
                     return
             length = end - start + 1
@@ -342,7 +416,7 @@ class StaticHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(length))
             self.send_header('Accept-Ranges', 'bytes')
-            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Cache-Control', 'private, no-store' if self.server.external_access else 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             if media_source is not None:
                 self.send_header('X-Liska-Media-Source', media_source)
@@ -366,7 +440,11 @@ class StaticHandler(BaseHTTPRequestHandler):
                 return
 
 
-def create_server(project_root=ROOT, port=PORT, *, telegram_api=None, stream_source=None, book_source=None):
+def create_server(project_root=ROOT, port=PORT, *, telegram_api=None, stream_source=None,
+                  book_source=None, external_access=None):
+    if external_access is not None and (not isinstance(external_access, ExternalAccess)
+                                        or book_source is None):
+        raise ValueError('External access is supported only for a registered book')
     if sum(x is not None for x in (telegram_api, stream_source, book_source)) > 1:
         raise ValueError('Select one Telegram transport')
     root = Path(project_root).resolve(strict=True)
@@ -376,6 +454,7 @@ def create_server(project_root=ROOT, port=PORT, *, telegram_api=None, stream_sou
     server.telegram_audio = audio
     server.stream_source = stream_source if book_source is None else book_source
     server.book_source = book_source
+    server.external_access = external_access
     server.stream_lock = threading.Lock()
     server.stream_cache = OrderedDict()
     return server
@@ -384,8 +463,13 @@ def create_server(project_root=ROOT, port=PORT, *, telegram_api=None, stream_sou
 def main():
     parser = argparse.ArgumentParser(description='Serve the local audiobook prototype.')
     parser.add_argument('--mode', choices=('local', 'telegram', 'mtproto', 'mtproto-book'), default='local')
+    parser.add_argument('--external', action='store_true', help='Enable protected Quick Tunnel mode on port 5174')
+    parser.add_argument('--external-host', help='Exact Quick Tunnel hostname, without https:// or a path')
     args = parser.parse_args()
+    if args.external != bool(args.external_host) or (args.external and args.mode != 'mtproto-book'):
+        parser.error('--external and --external-host must be used together with --mode mtproto-book')
     try:
+        access = ExternalAccess.from_config(ROOT, args.external_host) if args.external else None
         api = None
         if args.mode == 'telegram':
             api = Telegram(secret('Bot token: '))
@@ -393,7 +477,8 @@ def main():
         source_context = (StreamingSource.from_catalog(ROOT) if args.mode == 'mtproto'
                           else BookSource.from_catalog(ROOT) if args.mode == 'mtproto-book' else nullcontext())
         with source_context as source, create_server(telegram_api=api, stream_source=source if args.mode == 'mtproto' else None,
-                                                    book_source=source if args.mode == 'mtproto-book' else None) as server:
+                                                    book_source=source if args.mode == 'mtproto-book' else None,
+                                                    external_access=access, port=EXTERNAL_PORT if access else PORT) as server:
             if args.mode == 'telegram':
                 print('Telegram playback: 2/2 tracks verified (SHA-256).', flush=True)
             suffix = 'mtproto/' if args.mode.startswith('mtproto') else ''
@@ -401,7 +486,10 @@ def main():
                 print('MTProto message and size verified; no full download at startup.', flush=True)
             if args.mode == 'mtproto-book':
                 print(f'MTProto book: {len(source.tracks)} registered tracks; no full download at startup.', flush=True)
-            print(f'{args.mode.capitalize()} prototype: http://{HOST}:{PORT}/{suffix}', flush=True)
+            if access:
+                print(f'Protected Quick Tunnel mode: https://{access.host}/mtproto/ (loopback {HOST}:{EXTERNAL_PORT})', flush=True)
+            else:
+                print(f'{args.mode.capitalize()} prototype: http://{HOST}:{PORT}/{suffix}', flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
@@ -410,7 +498,9 @@ def main():
         print('\nStartup cancelled.')
         return 130
     except Exception as exc:
-        if args.mode.startswith('mtproto'):
+        if args.external:
+            print(f'Protected startup failed: {type(exc).__name__}. Check .env, two user IDs, tunnel hostname, catalog, connectivity and port 5174.')
+        elif args.mode.startswith('mtproto'):
             print(f'MTProto startup failed: {type(exc).__name__}. Check credentials, catalog, message and connectivity.')
         elif args.mode == 'telegram':
             print('Telegram playback could not start. Check the registered demo catalog, '

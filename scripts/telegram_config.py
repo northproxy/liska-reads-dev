@@ -12,20 +12,24 @@ KEYS = {
 }
 
 
+def read_config(root=ROOT):
+    path = root / '.env'
+    if not path.exists():
+        return {}
+    try:
+        from dotenv import dotenv_values
+        if not path.is_file():
+            raise ValueError('Expected a regular configuration file')
+        return dotenv_values(path, encoding='utf-8-sig', interpolate=False)
+    except (OSError, UnicodeError, ImportError, ValueError):
+        raise RuntimeError('Cannot read Telegram configuration; check .env and dependencies.') from None
+
+
 def secret(prompt, *, root=ROOT):
     key = KEYS[prompt]
-    path = root / '.env'
-    if path.exists():
-        try:
-            from dotenv import dotenv_values
-            if not path.is_file():
-                raise ValueError('Expected a regular configuration file')
-            values = dotenv_values(path, encoding='utf-8-sig', interpolate=False)
-        except (OSError, UnicodeError, ImportError, ValueError):
-            raise RuntimeError('Cannot read Telegram configuration; check .env and dependencies.') from None
-        value = (values.get(key) or '').strip()
-        if value:
-            return value
+    value = (read_config(root).get(key) or '').strip()
+    if value:
+        return value
     with warnings.catch_warnings():
         warnings.simplefilter('error', getpass.GetPassWarning)
         try:

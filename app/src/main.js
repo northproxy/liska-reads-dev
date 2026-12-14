@@ -1,14 +1,28 @@
 import { BOOK_ID, STORAGE_KEY, clampPosition, formatTime, readProgress, writeProgress } from './progress.js';
-import { initTelegram } from './telegram.js';
+import { initTelegram, authenticateTelegram } from './telegram.js';
 
 // Telegram is optional; the local player never waits for the SDK.
 void initTelegram();
 
 const streaming = BOOK_ID === 'sapiens';
+const protectedBook = streaming && window.location.protocol === 'https:';
+function stopProtectedPlayer(message) {
+  document.getElementById('status').textContent = message;
+  document.getElementById('chapter-title').textContent = 'Access unavailable';
+  for (const id of ['previous', 'next', 'speed', 'play']) document.getElementById(id).disabled = true;
+  throw new Error('Protected book unavailable');
+}
+if (protectedBook) {
+  document.getElementById('status').textContent = 'Checking Telegram access…';
+  if (!await authenticateTelegram()) {
+    stopProtectedPlayer('Access unavailable. Close and reopen the Mini App from the bot in Telegram.');
+  }
+}
 let config = null;
 if (streaming) {
-  const response = await fetch('./catalog.json', { cache: 'no-store' });
+  const response = await fetch('./catalog.json', { cache: 'no-store', credentials: 'same-origin' });
   if (response.ok) config = await response.json();
+  else if (protectedBook) stopProtectedPlayer('Book unavailable. Reopen the Mini App in Telegram.');
   else if (response.status !== 404) throw new Error('Book catalog unavailable');
 }
 const progressKey = config ? `${STORAGE_KEY}:full` : STORAGE_KEY;
@@ -25,7 +39,7 @@ function element(id) {
 }
 if (streaming) {
   element('book-title').textContent = config?.title || 'Sapiens — streaming test';
-  document.querySelector('.book .eyebrow').textContent = 'PRIVATE LOCAL TEST';
+  document.querySelector('.book .eyebrow').textContent = protectedBook ? 'PRIVATE TELEGRAM TEST' : 'PRIVATE LOCAL TEST';
   document.querySelector('.book .muted').textContent = config
     ? [config.author, config.narrator, `${chapters.length} tracks`].filter(Boolean).join(' · ')
     : 'MTProto · One chapter';
@@ -37,7 +51,9 @@ if (streaming) {
     image.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block';
     cover.replaceChildren(image);
   }
-  document.querySelector('footer').textContent = 'Local owner-only experiment. Not a private-access release.';
+  document.querySelector('footer').textContent = protectedBook
+    ? 'Restricted Telegram experiment. Not a production release.'
+    : 'Local owner-only experiment. Not a private-access release.';
 }
 const audio = element('audio');
 const seek = element('seek');
